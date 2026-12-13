@@ -1,0 +1,63 @@
+name: Build and test
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install the pinned OpenJDK 25.0.2 build
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o jdk.tar.gz 'https://download.java.net/java/GA/jdk25.0.2/b1e0dfa218384cb9959bdcb897162d4e/10/GPL/openjdk-25.0.2_linux-x64_bin.tar.gz'
+          echo '555ce0821e4fe175ea50d54518cd6fbece9663c1998de529bc6ce429534457df  jdk.tar.gz' | sha256sum -c -
+          tar xzf jdk.tar.gz
+          echo "$PWD/jdk-25.0.2/bin" >> "$GITHUB_PATH"
+          echo "JAVA_HOME=$PWD/jdk-25.0.2" >> "$GITHUB_ENV"
+      - name: Reproduce the vanilla behavior, then test Lead Return
+        run: bash verify.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lead-return
+          path: |
+            dist/*.jar
+            dist/SHA256SUMS
+          if-no-files-found: error
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: lead-return
+      - name: Publish the tested JAR and SHA-256
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version=${GITHUB_REF_NAME#v}
+          jar="lead-return-${version}+26.4.jar"
+          sha256sum --check SHA256SUMS
+          test -f "$jar"
+          gh release create "$GITHUB_REF_NAME" "$jar" SHA256SUMS --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Lead Return $version for Minecraft 26.4" \
+            --notes "Released or snapped leads go straight to the current holder's inventory. If there is no room, the lead drops as usual.
+
+          **Dedicated server only** · Minecraft Java 26.4 · Fabric Loader 0.20.1 · Java 25
+
+          Stop the server, put the JAR in the mods folder, then restart. No client mod or separate Fabric API needed. The source archives are not installable mods."
